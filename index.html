@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rajdeep Resizer</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--text:#1d2129;--muted:#646b78;--line:#d9dde3;--accent:#2457d6}
+  @media (prefers-color-scheme:dark){:root{--bg:#15171b;--card:#1f2228;--text:#e8eaee;--muted:#9aa1ad;--line:#353a43;--accent:#6c92f5}}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  main{max-width:640px;margin:0 auto;padding:24px 16px}
+  h1{font-size:1.5rem;margin:0 0 4px}
+  p.note{color:var(--muted);margin:0 0 16px}
+  nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  button{font:inherit;padding:9px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);cursor:pointer}
+  button.on,button.go{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  section{display:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  section.on{display:block}
+  label{display:block;margin:12px 0 4px;font-weight:600}
+  input,select{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+  input[type=checkbox]{width:auto}
+  .row{display:flex;gap:12px}.row>div{flex:1}
+  .go{width:100%;margin-top:16px}
+  #status{margin-top:12px;overflow-wrap:anywhere}
+  #status a{color:var(--accent);font-weight:600}
+  #preview{max-width:100%;margin-top:12px;display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Rajdeep Resizer</h1>
+  <p class="note">Your files are processed in this browser and are not uploaded.</p>
+  <nav>
+    <button class="on" data-tab="resize">Resize image</button>
+    <button data-tab="img2pdf">Images to PDF</button>
+    <button data-tab="merge">Merge PDFs</button>
+    <button data-tab="pages">Resize PDF pages</button>
+  </nav>
+
+  <section id="resize" class="on">
+    <label for="rFile">Image</label>
+    <input type="file" id="rFile" accept="image/*">
+    <div class="row">
+      <div><label for="rW">Width (px)</label><input type="number" id="rW" min="1"></div>
+      <div><label for="rH">Height (px)</label><input type="number" id="rH" min="1"></div>
+    </div>
+    <label><input type="checkbox" id="rLock" checked> Keep aspect ratio</label>
+    <div class="row">
+      <div><label for="rType">Format</label>
+        <select id="rType"><option value="image/jpeg">JPG</option><option value="image/png">PNG</option><option value="image/webp">WebP</option></select></div>
+      <div><label for="rKB">Max size in KB (optional)</label><input type="number" id="rKB" min="1" placeholder="JPG/WebP only"></div>
+    </div>
+    <button class="go">Resize</button>
+  </section>
+
+  <section id="img2pdf">
+    <label for="iFiles">Images (added in the order selected)</label>
+    <input type="file" id="iFiles" accept="image/*" multiple>
+    <label for="iSize">Page size</label>
+    <select id="iSize"><option value="A4">A4</option><option value="Letter">Letter</option><option value="fit">Same as image</option></select>
+    <button class="go">Create PDF</button>
+  </section>
+
+  <section id="merge">
+    <label for="mFiles">PDF files (merged in the order selected)</label>
+    <input type="file" id="mFiles" accept="application/pdf" multiple>
+    <button class="go">Merge</button>
+  </section>
+
+  <section id="pages">
+    <label for="pFile">PDF file</label>
+    <input type="file" id="pFile" accept="application/pdf">
+    <label for="pSize">New page size</label>
+    <select id="pSize"><option>A4</option><option>A5</option><option>A3</option><option>Letter</option><option>Legal</option></select>
+    <button class="go">Resize pages</button>
+  </section>
+
+  <div id="status" role="status"></div>
+  <img id="preview" alt="Resized result">
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const SIZES = {A3:[841.89,1190.55], A4:[595.28,841.89], A5:[419.53,595.28], Letter:[612,792], Legal:[612,1008]};
+let source = null, lastUrls = [];
+
+function clearOutput(){
+  lastUrls.forEach(URL.revokeObjectURL); lastUrls = [];
+  $('status').textContent = ''; $('preview').style.display = 'none';
+}
+function makeUrl(blob){ const u = URL.createObjectURL(blob); lastUrls.push(u); return u; }
+function offer(blob, name, extra=''){
+  const a = document.createElement('a');
+  a.href = makeUrl(blob); a.download = name;
+  a.textContent = `Download ${name} (${(blob.size/1024).toFixed(1)} KB)`;
+  $('status').replaceChildren(a, document.createTextNode(extra));
+}
+function need(files){ if(!files.length) throw new Error('Choose a file first.'); return [...files]; }
+
+function loadImage(file){
+  return new Promise((ok, fail) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error(`Could not read ${file.name}`)); };
+    img.src = url;
+  });
+}
+function draw(img, w, h, white){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  if(white){ x.fillStyle = '#fff'; x.fillRect(0,0,w,h); }
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, 0, 0, w, h);
+  return c;
+}
+const toBlob = (canvas, type, q) => new Promise((ok, fail) =>
+  canvas.toBlob(b => b ? ok(b) : fail(new Error('Image is too large for this browser.')), type, q));
+
+// ---------- Image resizer ----------
+$('rFile').onchange = async e => {
+  clearOutput(); source = null;
+  const f = e.target.files[0]; if(!f) return;
+  try{
+    source = {img: await loadImage(f), name: f.name.replace(/\.[^.]+$/,'')};
+    $('rW').value = source.img.naturalWidth; $('rH').value = source.img.naturalHeight;
+  }catch(err){ $('status').textContent = err.message; }
+};
+for(const [from,to] of [['rW','rH'],['rH','rW']]){
+  $(from).oninput = () => {
+    if(!source || !$('rLock').checked || !$(from).value) return;
+    const {naturalWidth:w, naturalHeight:h} = source.img;
+    const ratio = from === 'rW' ? h/w : w/h;
+    $(to).value = Math.max(1, Math.round($(from).value * ratio));
+  };
+}
+async function resizeImage(){
+  if(!source) throw new Error('Choose an image first.');
+  const w = Math.round($('rW').value), h = Math.round($('rH').value);
+  if(!(w > 0 && h > 0)) throw new Error('Enter a width and height.');
+  const type = $('rType').value, max = $('rKB').value * 1024;
+  const canvas = draw(source.img, w, h, type === 'image/jpeg');
+  let blob = await toBlob(canvas, type, 0.92), note = '';
+  if(blob.type !== type) throw new Error('This browser cannot save that format. Try JPG or PNG.');
+  if(max && type !== 'image/png' && blob.size > max){
+    // binary search for the highest quality that fits
+    let lo = 0.05, hi = 0.92, best = null;
+    for(let i=0;i<7;i++){
+      const q = (lo+hi)/2, b = await toBlob(canvas, type, q);
+      if(b.size <= max){ best = b; lo = q; } else hi = q;
+    }
+    blob = best || await toBlob(canvas, type, 0.05);
+  }
+  if(max && blob.size > max) note = type === 'image/png'
+    ? ' The size limit does not apply to PNG. Choose JPG or WebP.'
+    : ' Still above the limit. Use a smaller width and height.';
+  const ext = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[type];
+  offer(blob, `${source.name}-${w}x${h}.${ext}`, note);
+  $('preview').src = makeUrl(blob); $('preview').style.display = 'block';
+}
+
+// ---------- PDF tools ----------
+const savePdf = async (doc, name) => offer(new Blob([await doc.save()], {type:'application/pdf'}), name);
+
+async function imagesToPdf(){
+  const files = need($('iFiles').files), doc = await PDFLib.PDFDocument.create();
+  for(const f of files){
+    const img = await loadImage(f);
+    const jpg = await toBlob(draw(img, img.naturalWidth, img.naturalHeight, true), 'image/jpeg', 0.92);
+    const pic = await doc.embedJpg(await jpg.arrayBuffer());
+    const choice = $('iSize').value;
+    if(choice === 'fit'){
+      const w = pic.width*0.75, h = pic.height*0.75;   // px to points
+      doc.addPage([w,h]).drawImage(pic, {x:0, y:0, width:w, height:h});
+      continue;
+    }
+    let [pw,ph] = SIZES[choice];
+    if(pic.width > pic.height) [pw,ph] = [ph,pw];
+    const s = Math.min((pw-40)/pic.width, (ph-40)/pic.height);
+    const w = pic.width*s, h = pic.height*s;
+    doc.addPage([pw,ph]).drawImage(pic, {x:(pw-w)/2, y:(ph-h)/2, width:w, height:h});
+  }
+  await savePdf(doc, 'images.pdf');
+}
+
+async function mergePdfs(){
+  const files = need($('mFiles').files);
+  if(files.length < 2) throw new Error('Choose at least two PDF files.');
+  const out = await PDFLib.PDFDocument.create();
+  for(const f of files){
+    const src = await PDFLib.PDFDocument.load(await f.arrayBuffer());
+    (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
+  }
+  await savePdf(out, 'merged.pdf');
+}
+
+async function resizePages(){
+  const [file] = need($('pFile').files);
+  const src = await PDFLib.PDFDocument.load(await file.arrayBuffer());
+  const out = await PDFLib.PDFDocument.create();
+  for(const page of src.getPages()){
+    const box = page.getCropBox();
+    const turn = ((page.getRotation().angle % 360) + 360) % 360;
+    const sideways = turn === 90 || turn === 270;
+    const vw = sideways ? box.height : box.width, vh = sideways ? box.width : box.height;
+    let [pw,ph] = SIZES[$('pSize').value];
+    if(vw > vh) [pw,ph] = [ph,pw];
+    const target = out.addPage([pw,ph]);
+    if(!page.node.Contents()) continue;                // blank page
+    const s = Math.min(pw/vw, ph/vh);
+    const w = box.width*s, h = box.height*s;
+    const ox = (pw - vw*s)/2, oy = (ph - vh*s)/2;
+    const [x,y] = {0:[ox,oy], 90:[ox,oy+w], 180:[ox+w,oy+h], 270:[ox+h,oy]}[turn];
+    const embedded = await out.embedPage(page, {left:box.x, bottom:box.y, right:box.x+box.width, top:box.y+box.height});
+    target.drawPage(embedded, {x, y, width:w, height:h, rotate:PDFLib.degrees(-turn)});
+  }
+  await savePdf(out, file.name.replace(/\.pdf$/i,'') + '-resized.pdf');
+}
+
+// ---------- UI ----------
+const ACTIONS = {resize:resizeImage, img2pdf:imagesToPdf, merge:mergePdfs, pages:resizePages};
+document.querySelectorAll('nav button').forEach(btn => btn.onclick = () => {
+  document.querySelectorAll('nav button, section').forEach(el => el.classList.remove('on'));
+  btn.classList.add('on'); $(btn.dataset.tab).classList.add('on'); clearOutput();
+});
+document.querySelectorAll('.go').forEach(btn => btn.onclick = async () => {
+  const id = btn.closest('section').id;
+  clearOutput(); $('status').textContent = 'Working...'; btn.disabled = true;
+  try{
+    if(id !== 'resize' && !window.PDFLib) throw new Error('The PDF library did not load. Check your internet connection and reload.');
+    await ACTIONS[id]();
+  }catch(err){
+    $('status').textContent = /encrypted/i.test(err.message) ? 'This PDF is password-protected. Remove the password first.' : err.message;
+  }finally{ btn.disabled = false; }
+});
+</script>
+</body>
+</html>
